@@ -3,7 +3,7 @@ name: building-edgespark-apps
 description: Build and modify EdgeSpark apps. Use when a project has edgespark.toml, the user mentions EdgeSpark, or work involves the edgespark CLI, server SDK types, storage/auth/database workflows, deployment, or @edgespark/web.
 metadata:
   author: EdgeSpark
-  version: "0.0.4"
+  version: "0.0.5"
 ---
 
 # EdgeSpark App Development

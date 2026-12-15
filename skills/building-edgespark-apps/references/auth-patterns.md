@@ -12,6 +12,7 @@ Auth endpoints live under `/api/_es/auth/` — this is a platform-managed prefix
 - [Adding an OAuth Provider](#adding-an-oauth-provider)
 - [OAuth Provider Reference](#oauth-provider-reference)
 - [Callback URL](#callback-url)
+- [Bring Your Own OIDC Provider](#bring-your-own-oidc-provider)
 - [Server-Side Auth](#server-side-auth)
 - [Web-Side Auth](#web-side-auth)
 - [Google One Tap](#google-one-tap)
@@ -83,6 +84,9 @@ Key names are fixed per provider — you cannot choose arbitrary names.
 | Microsoft | `providerMicrosoft` | `MICROSOFT_CLIENT_ID` | `MICROSOFT_CLIENT_SECRET` | `tenantId` |
 | GitLab | `providerGitlab` | `GITLAB_CLIENT_ID` | `GITLAB_CLIENT_SECRET` | — |
 | Discord | `providerDiscord` | `DISCORD_CLIENT_ID` | `DISCORD_CLIENT_SECRET` | — |
+| Facebook | `providerFacebook` | `FACEBOOK_CLIENT_ID` | `FACEBOOK_CLIENT_SECRET` | — |
+
+Facebook does not always return an email (the account has none, it is unverified, or the user declined the `email` permission). Those users get a placeholder email ending in `@placeholder.invalid`; check `emailIsPlaceholder` on the server user before sending mail or showing the address.
 
 ## Callback URL
 
@@ -92,7 +96,46 @@ When creating the OAuth app with the external provider, set the authorization ca
 https://<your-domain>/api/_es/auth/callback/<provider>
 ```
 
-Where `<provider>` is the lowercase provider name: `google`, `github`, `apple`, `microsoft`, `gitlab`, `discord`.
+Where `<provider>` is the lowercase provider name: `google`, `github`, `apple`, `microsoft`, `gitlab`, `discord`, `facebook`.
+
+## Bring Your Own OIDC Provider
+
+Any OpenID Connect IdP can be added as a login button. The examples use the id `employee`; any id works.
+
+1. Register a confidential client (authorization-code flow) at the IdP with callback `https://<your-domain>/api/_es/auth/callback/<id>`.
+2. Set the credentials. Key names are `OIDC_<ID>_CLIENT_ID|SECRET`, with the id upper-cased and `-` → `_`. Add both to `VarKey` / `SecretKey` in `src/defs/runtime.ts`.
+   ```bash
+   edgespark var set OIDC_EMPLOYEE_CLIENT_ID=<value>
+   edgespark secret set OIDC_EMPLOYEE_CLIENT_SECRET
+   ```
+3. Declare it in `configs/auth-config.yaml` (up to 5 entries, in button order):
+   ```yaml
+   providerOidc:
+     - id: employee                   # ^[a-z][a-z0-9-]{1,30}$, not a built-in provider id
+       name: Acme Staff               # button label, 1–40 chars
+       enabled: true
+       discoveryUrl: https://login.example.com/.well-known/openid-configuration   # HTTPS, exactly this suffix, no query
+       clientIdVarRef: OIDC_EMPLOYEE_CLIENT_ID
+       clientSecretRef: OIDC_EMPLOYEE_CLIENT_SECRET
+       scopes: [openid, email, profile]   # default; add offline_access to turn on revalidate
+       trustEmail: false                   # true: trust IdP email_verified and link to an existing user with that email
+       exposeClaims: []                    # ID-token claims readable via auth.getOidcClaims
+   ```
+4. `edgespark auth apply`, then `edgespark deploy`. The managed UI shows "Continue with Acme Staff"; headless apps call `client.auth.signIn.social({ provider: "employee", callbackURL: "/dashboard" })`.
+
+**Claims** (server):
+
+```ts
+const claims = await auth.getOidcClaims("employee"); // { employee_type: "fulltime" } | null
+```
+
+Returns only listed claims present in the ID token of the user's latest sign-in with that provider (not userinfo); `null` if the provider is not configured or the user never used it; throws without an authenticated user. Not a security boundary: the token is readable by the project's own SQL.
+
+**Revalidation.** With `offline_access` in `scopes`, `revalidate` defaults on: once the access token expires (checked at most every 5 minutes), EdgeSpark refreshes it; `invalid_grant` deletes all that user's sessions. IdP outages never sign anyone out. Set `revalidate: false` to opt out. Don't add `offline_access` for Google (it rejects the scope).
+
+**Limits.** The discovery `issuer` must equal `discoveryUrl` minus `/.well-known/openid-configuration` (a trailing `/` is allowed). ID tokens must be signed asymmetrically (no HS256), and templated issuers such as Entra `common` don't work. Use a tenant-specific URL. Sign-in fails if the IdP gives no email.
+
+**Company login via an OIDC broker:** id `employee`, `discoveryUrl` pointing at the broker, `name: Acme 员工登录`, `trustEmail: true`, `offline_access` in `scopes` (departed employees are signed out within about an access-token lifetime), and `exposeClaims: [employee_type]`.
 
 ## Server-Side Auth
 
